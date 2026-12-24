@@ -58,7 +58,7 @@ class AutonomousMinerAgent(BaseAgent):
         # (relative error ~1/sqrt(N)), short enough to track a real hashrate
         # change within a plausible retarget period. DAA_WINDOW=0 disables
         # the correction entirely (pure fixed-rate pacing).
-        self.daa_window = int(os.getenv('DAA_WINDOW', '30'))
+        self.daa_window = int(self.attributes.get('daa_window') or os.getenv('DAA_WINDOW', '30'))
         self.daa_min = float(os.getenv('DAA_MIN', '0.1'))
         self.daa_max = float(os.getenv('DAA_MAX', '10.0'))
         # Corrections begin only once every block in the window is a

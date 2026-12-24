@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Make a small regtest chain whose coins already belong to the simulated wallets.   usage: make_ready_chain.py OUT MONEROD WALLET_RPC [--users 50] [--each 40]
+"""Make a small regtest chain whose coins already belong to the simulated wallets.   usage: make_ready_chain.py OUT MONEROD WALLET_RPC [--users 50] [--txs 2000]
 OUT/chain is a monerod data dir and OUT/wallets/<agent>/ the wallets. Run it as: faketime '1999-12-31 23:50:00' scripts/make_ready_chain.py ...
 because Shadow's clock starts there and nodes reject blocks from the future."""
 import argparse, json, shutil, signal, subprocess, time, urllib.request
 from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument("out", type=Path); p.add_argument("monerod"); p.add_argument("wallet_rpc")
-p.add_argument("--users", type=int, default=50); p.add_argument("--each", type=int, default=40, help="blocks mined to each user")
+p.add_argument("--users", type=int, default=50); p.add_argument("--txs", type=int, default=1000, help="txs the whole test will send; gives every user enough coins for its share")
+p.add_argument("--each", type=int, help="coins per user, instead of --txs")
 a = p.parse_args()
+# A tx can spend two coins, and its change stays locked while no blocks are made. One coin is one block.
+each = a.each or 2 * -(-a.txs // a.users)
+each = -(-each // 10) * 10
+print(f"{each} coins for each of {a.users} users, {each * a.users + 100} blocks", flush=True)
 out = a.out.resolve(); work = out / "work"; work.mkdir(parents=True)
 procs = []
 def start(name, *cmd):
@@ -38,7 +43,7 @@ try:
         rpc(39183, "create_wallet", dict(filename=f"{n}_wallet", language="English"))
         addr[n] = rpc(39183, "get_address")["address"]; rpc(39183, "close_wallet")
     # Users take turns, 10 blocks at a time. The last 100 blocks make every earlier coin spendable.
-    for n in names * (a.each // 10) + [names[0]] * 10:
+    for n in names * (each // 10) + [names[0]] * 10:
         rpc(39181, "generateblocks", dict(amount_of_blocks=10, wallet_address=addr[n], starting_nonce=0))
     low = 1e9
     for n in names:
