@@ -3,10 +3,10 @@
 A run in the default `generateblocks` mode needs hours of simulated time before wallets can spend: coins have to be mined,
 mature and be paid out. A ready chain skips that. It is a small regtest chain whose coins already belong to the simulated wallets.
 
-Make one (needs `faketime`, because Shadow's clock starts at 2000-01-01):
+Make one (needs the `faketime` program: Shadow's clock starts at 2000-01-01, so the blocks must be dated before it):
 
 ```bash
-faketime '1999-12-31 23:50:00' python3 scripts/make_ready_chain.py ~/ready-chain MONEROD MONERO_WALLET_RPC --users 50 --txs 2000
+python3 scripts/make_ready_chain.py ~/ready-chain MONEROD MONERO_WALLET_RPC --users 50 --txs 2000
 ```
 
 `--users` is the number of agents that send, and `--txs` how many txs they send together in the whole test. The script gives
