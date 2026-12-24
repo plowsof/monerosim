@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import socket
 import statistics
 import subprocess
@@ -153,7 +154,8 @@ def _start_daemon(
     if extra_args:
         args.extend(extra_args)
     with open(log_path, "ab") as logf:
-        proc = subprocess.Popen(args, stdout=logf, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.Popen(args, stdout=logf, stderr=subprocess.STDOUT, env=env,
+                                start_new_session=True)
     return proc
 
 
@@ -174,7 +176,9 @@ def _stop_by_rpc(proc: subprocess.Popen, ask: Callable[[], Any]) -> None:
             ask()
             proc.wait(timeout=DAEMON_STOP_TIMEOUT_S)
         except (requests.RequestException, ChainSnapshotError, subprocess.TimeoutExpired):
-            _stop_daemon(proc)
+            # faketime does not pass signals on, so end its child too.
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=10)
 
 
 def _copy_sparse(src: Path, dst: Path) -> None:
@@ -632,7 +636,7 @@ def cmd_fund(args: argparse.Namespace) -> int:
                     [*clock, str(args.wallet_binary), "--daemon-address", f"127.0.0.1:{rpc_port}",
                      "--trusted-daemon", "--allow-mismatched-daemon-version", "--disable-rpc-login",
                      "--rpc-bind-port", str(wallet_port), "--wallet-dir", str(work / "wallets")],
-                    stdout=log, stderr=subprocess.STDOUT, env=env)
+                    stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
             _wait_for_rpc(wallet_port, wallet, method="get_version", name="monero-wallet-rpc")
 
             def wallet_call(method: str, **params: Any) -> Any:
