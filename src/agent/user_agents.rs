@@ -815,6 +815,22 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
         }
     }
 
+    // Start every daemon from a prepared chain: MONEROSIM_READY_CHAIN holds chain/ (a monerod data dir)
+    // and wallets/<agent>/ (copied by the orchestrator).
+    if let Ok(ready) = std::env::var("MONEROSIM_READY_CHAIN") {
+        let chain = Path::new(&ready).join("chain");
+        let mut copied = 0usize;
+        for (id, cfg) in &user_agents {
+            if cfg.has_local_daemon() {
+                let dest = Path::new(daemon_data_dir).join(format!("monero-{}", id));
+                crate::utils::chain_snapshot::copy_template_into(&chain, &dest)
+                    .map_err(|e| color_eyre::eyre::eyre!(e))?;
+                copied += 1;
+            }
+        }
+        log::info!("Ready chain: copied to {} daemons", copied);
+    }
+
     // Tail emission: one switch height for the whole run, injected into every
     // daemon (a node with a different value rejects the first tail block and
     // splits off). See docs/TAIL_EMISSION.md.

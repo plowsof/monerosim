@@ -1199,6 +1199,14 @@ pub fn generate_agent_shadow_config(
             fs::create_dir_all(&wallet_dir).map_err(|e| {
                 color_eyre::eyre::eyre!("Failed to create wallet dir {:?}: {}", wallet_dir, e)
             })?;
+            // A prepared wallet that already holds coins; see MONEROSIM_READY_CHAIN in user_agents.rs.
+            if let Ok(ready) = std::env::var("MONEROSIM_READY_CHAIN") {
+                let prepared = Path::new(&ready).join("wallets").join(agent_id);
+                if prepared.is_dir() {
+                    crate::utils::chain_snapshot::copy_template_into(&prepared, &wallet_dir)
+                        .map_err(|e| color_eyre::eyre::eyre!(e))?;
+                }
+            }
             // Set permissions explicitly (monero-wallet-rpc can create files with restrictive perms)
             let mut perms = fs::metadata(&wallet_dir)?.permissions();
             use std::os::unix::fs::PermissionsExt;
