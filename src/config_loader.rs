@@ -1,6 +1,6 @@
 use crate::config::{validate_config, Config};
 use crate::utils::validation::{
-    validate_agent_daemon_config, validate_chain_snapshot_config, validate_mining_config,
+    validate_agent_daemon_config, validate_mining_config,
 };
 use color_eyre::eyre::{eyre, WrapErr};
 use color_eyre::Result;
@@ -38,12 +38,6 @@ pub fn load_config(config_path: &Path) -> Result<Config> {
 
     validate_mining_config(&config.agents.agents, config.general.mining.mode)
         .map_err(|e| eyre!("Mining configuration error: {}", e))?;
-
-    validate_chain_snapshot_config(
-        config.general.mining.mode,
-        &config.general.mining.chain_snapshot,
-    )
-    .map_err(|e| eyre!("Mining configuration error: {}", e))?;
 
     info!("Configuration validated successfully");
 

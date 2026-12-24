@@ -91,7 +91,7 @@ general:
 | `emission` | map | stock emission | Block-reward schedule: `mode: stock` or `mode: tail` (0.6 XMR per block from `from_height`, a block height or `auto`, which is the default). See `docs/TAIL_EMISSION.md`. |
 | `mining.mode` | string | "generateblocks" | Block-production mode: `generateblocks` or `native`. See `docs/NATIVE_MINING.md` |
 | `mining.rx_full_dataset` | bool | true | Native mode only: give each miner the full ~2 GB RandomX dataset (~1-2 ms per hash) instead of light mode (~20 ms per hash). With literal hashrates light mode is too slow. See `docs/NATIVE_MINING.md` |
-| `mining.chain_snapshot` | string | "off" | Native mode only: preload a difficulty-warmed chain: `off` (no preload), `auto` (use the repo preset that matches this run; with no match it warns and continues without one), or a preset name or path. YAML booleans are accepted as aliases (`false` == `off`, `true` == `auto`). See `docs/CHAIN_SNAPSHOT.md` |
+| `mining.chain_snapshot` | string | "off" | Start every daemon from a ready-made chain: `off`, `auto` (native mode: use the repo preset that matches this run; with no match it warns and continues without one), or a preset name or path. Native mode takes a difficulty preload, `generateblocks` mode a funded snapshot with wallets that already hold coins. YAML booleans are accepted as aliases (`false` == `off`, `true` == `auto`). See `docs/CHAIN_SNAPSHOT.md` |
 
 ### Validation
 

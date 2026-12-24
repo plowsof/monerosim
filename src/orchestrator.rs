@@ -1193,18 +1193,48 @@ pub fn generate_agent_shadow_config(
     // inside the simulation to `rm -rf && mkdir -p && chmod 755` wallet dirs.
     // Since main.rs already cleans the shared dir (general.shared_dir) before generation,
     // we just need to create fresh directories with correct permissions.
+    // A funded chain snapshot also brings wallets that already hold coins.
+    let mining = &config.general.mining;
+    let snapshot_wallets = match crate::utils::chain_snapshot::resolve_chain_snapshot(
+        if mining.is_native() { "off" } else { &mining.chain_snapshot },
+        &std::env::current_dir()?,
+        0.0,
+        false,
+    )
+    .map_err(|e| color_eyre::eyre::eyre!(e))?
+    {
+        crate::utils::chain_snapshot::ChainSnapshotSelection::Preset(d) => Some(d.join("wallets")),
+        crate::utils::chain_snapshot::ChainSnapshotSelection::Off => None,
+    };
+    let mut unfunded: Vec<&str> = Vec::new();
     for (agent_id, agent_config) in config.agents.agents.iter() {
         if agent_config.has_wallet() || agent_config.has_wallet_phases() {
             let wallet_dir = shared_dir_path.join(format!("{}_wallet", agent_id));
             fs::create_dir_all(&wallet_dir).map_err(|e| {
                 color_eyre::eyre::eyre!("Failed to create wallet dir {:?}: {}", wallet_dir, e)
             })?;
+            if let Some(wallets) = &snapshot_wallets {
+                let prepared = wallets.join(agent_id);
+                if prepared.is_dir() {
+                    crate::utils::chain_snapshot::copy_template_into(&prepared, &wallet_dir)
+                        .map_err(|e| color_eyre::eyre::eyre!(e))?;
+                } else if !agent_config.is_miner() {
+                    unfunded.push(agent_id);
+                }
+            }
             // Set permissions explicitly (monero-wallet-rpc can create files with restrictive perms)
             let mut perms = fs::metadata(&wallet_dir)?.permissions();
             use std::os::unix::fs::PermissionsExt;
             perms.set_mode(0o755);
             fs::set_permissions(&wallet_dir, perms)?;
         }
+    }
+    if !unfunded.is_empty() {
+        log::warn!(
+            "Funded chain snapshot: {} agent(s) have no wallet in it and start without coins (first: {})",
+            unfunded.len(),
+            unfunded[0]
+        );
     }
 
     // Note: GML topologies do NOT require a 1:1 mapping between nodes and Shadow hosts.
