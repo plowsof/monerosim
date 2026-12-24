@@ -65,7 +65,10 @@ class AutonomousMinerAgent(BaseAgent):
         # mining-regime block: startup blocks (agent stagger, wallet
         # creation) are slow for non-mining reasons, and letting them into a
         # window measurably poisoned the estimate (baseline ran 13% fast).
-        self.daa_start = int(os.getenv('DAA_START', str(2 * self.daa_window)))
+        # Blocks of a funded chain snapshot were mined seconds apart, so they
+        # are left out the same way.
+        self.daa_start = (int(self.attributes.get('snapshot_height', '0') or 0)
+                          + int(os.getenv('DAA_START', str(2 * self.daa_window))))
         self._daa_d = {}               # height -> synthetic per-block multiplier
         self._daa_ts = {}              # height -> block timestamp (replay cache)
         self._daa_last_height = None   # last height replayed into _daa_d

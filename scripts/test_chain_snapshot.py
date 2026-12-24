@@ -23,6 +23,8 @@ from scripts.chain_snapshot import (
     next_difficulty_at_tip,
     normalize_hashrate,
     verify_manifest,
+    coins_per_agent,
+    expand_agents,
 )
 
 MONEROD_SIM = Path(DEFAULT_BINARY)
@@ -341,3 +343,19 @@ def _regtest_address_for_test():
     """A syntactically valid Monero primary address, accepted by regtest's
     generateblocks (which only validates the address format, not the net)."""
     return "4BDdEeZ2ZqB3hZx82JpgCHJqdgJxiXiTo39NYCsEdpsEAURVPq4jD3L1mDdYYtcRUaeoH2ussqDb5ZvC77uaJX5gRTdWkap"
+
+
+def test_fund_expands_agent_names():
+    assert expand_agents("user-{008..010}, alice") == ["user-008", "user-009", "user-010", "alice"]
+
+
+@pytest.mark.parametrize("spec", ["", "alice,alice", "user-{1..3},user-2"])
+def test_fund_rejects_no_or_repeated_agents(spec):
+    with pytest.raises(ChainSnapshotError):
+        expand_agents(spec)
+
+
+@pytest.mark.parametrize("txs,agents,coins", [(2000, 50, 80), (25, 3, 20), (1, 50, 10), (2160, 25, 180)])
+def test_fund_gives_two_coins_per_tx_in_whole_batches(txs, agents, coins):
+    assert coins_per_agent(txs, agents) == coins
+    assert coins * agents >= 2 * txs

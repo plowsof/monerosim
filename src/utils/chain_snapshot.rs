@@ -1,5 +1,5 @@
-//! Difficulty-preload chain snapshot resolution, preflight and
-//! materialization (native mining only). See docs/CHAIN_SNAPSHOT.md and
+//! Chain snapshot resolution, preflight and materialization: difficulty
+//! preloads for native mining, funded snapshots for generateblocks. See docs/CHAIN_SNAPSHOT.md and
 //! docs/superpowers/specs/2026-09-23-difficulty-preload-design.md Sec 5.
 //!
 //! Cache-key derivation (sha256 of D0, monero_pin, hf_schedule, network_id,
@@ -40,6 +40,18 @@ pub struct SnapshotManifest {
     pub created_at: String,
 }
 
+/// `manifest.json` of a funded snapshot, as written by
+/// `scripts/chain_snapshot.py fund`: `chain/` is a monerod data dir and
+/// `wallets/<agent>/` holds that agent's wallet files, with coins in them.
+/// For generateblocks mode.
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+pub struct FundedManifest {
+    pub height: u64,
+    #[serde(default)]
+    pub hf_schedule: Option<String>,
+    pub tip_timestamp: i64,
+}
+
 /// Result of resolving `general.mining.chain_snapshot`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainSnapshotSelection {
@@ -57,8 +69,8 @@ pub enum ChainSnapshotSelection {
 ///   if none match, this is a SOFT default: warn (naming the expected
 ///   preset and the generator recipe doc) and resolve to `Off` rather than
 ///   erroring. Several matches is still a hard error.
-/// - `auto`, not `native` -> `Off`, silently (chain snapshots only apply to
-///   native mining).
+/// - `auto`, not `native` -> `Off`, silently (`auto` only picks difficulty
+///   preloads, which are for native mining).
 /// - anything else -> `<repo_root>/chain_snapshots/<value>/`, unconditionally
 ///   (a missing/mismatched explicit preset is always a hard error, checked
 ///   later by [`preflight_check`]).
@@ -81,7 +93,7 @@ pub fn resolve_chain_snapshot(
     }
     if value == "auto" {
         if !native {
-            // Chain snapshots only apply to native mining; a no-op here.
+            // `auto` only picks difficulty preloads; a no-op here.
             return Ok(ChainSnapshotSelection::Off);
         }
         return resolve_auto(repo_root, total_hashrate);
@@ -174,6 +186,13 @@ pub fn preflight_check(
             preset_dir.display()
         ));
     }
+    if is_funded(preset_dir) {
+        return Err(format!(
+            "chain snapshot {} is a funded snapshot, mined at difficulty 1. It is for \
+             mining.mode: generateblocks, not native.",
+            preset_dir.display()
+        ));
+    }
     let manifest = load_manifest(&manifest_path)?;
 
     if manifest.monero_pin != monero_pin {
@@ -185,9 +204,66 @@ pub fn preflight_check(
         ));
     }
 
+    check_schedule_and_tip(
+        preset_dir,
+        manifest.hf_schedule.as_deref(),
+        hf_schedule,
+        manifest.tip_timestamp,
+    )?;
+    Ok(manifest)
+}
+
+/// Does this preset hold funded wallets (`"kind": "funded"`)?
+pub fn is_funded(preset_dir: &Path) -> bool {
+    fs::read_to_string(preset_dir.join("manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|m| m["kind"] == "funded")
+}
+
+/// Preflight for generateblocks mode: the preset must be a funded snapshot
+/// with a chain in it, and pass the same schedule and tip checks.
+pub fn preflight_funded(
+    preset_dir: &Path,
+    hf_schedule: Option<&str>,
+) -> Result<FundedManifest, String> {
+    let manifest_path = preset_dir.join("manifest.json");
+    let data = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("{}: {}", manifest_path.display(), e))?;
+    if !is_funded(preset_dir) {
+        return Err(format!(
+            "chain snapshot {} is a difficulty preload for native mining. With mining.mode: \
+             generateblocks, use a funded snapshot (scripts/chain_snapshot.py fund) or set \
+             chain_snapshot: off.",
+            preset_dir.display()
+        ));
+    }
+    let manifest: FundedManifest = serde_json::from_str(&data)
+        .map_err(|e| format!("{}: {}", manifest_path.display(), e))?;
+    if !preset_dir.join("chain/fake/lmdb/data.mdb").is_file() {
+        return Err(format!(
+            "chain snapshot {} has no chain/fake/lmdb/data.mdb",
+            preset_dir.display()
+        ));
+    }
+    check_schedule_and_tip(
+        preset_dir,
+        manifest.hf_schedule.as_deref(),
+        hf_schedule,
+        manifest.tip_timestamp,
+    )?;
+    Ok(manifest)
+}
+
+fn check_schedule_and_tip(
+    preset_dir: &Path,
+    manifest_hf: Option<&str>,
+    cfg_hf: Option<&str>,
+    tip_timestamp: i64,
+) -> Result<(), String> {
     // Empty string and absent both mean "no schedule" — treat them the same.
-    let manifest_hf = manifest.hf_schedule.as_deref().filter(|s| !s.is_empty());
-    let cfg_hf = hf_schedule.filter(|s| !s.is_empty());
+    let manifest_hf = manifest_hf.filter(|s| !s.is_empty());
+    let cfg_hf = cfg_hf.filter(|s| !s.is_empty());
     if manifest_hf != cfg_hf {
         return Err(format!(
             "chain snapshot {} was built with hf_schedule {:?} but this run's is {:?}",
@@ -197,15 +273,15 @@ pub fn preflight_check(
         ));
     }
 
-    if manifest.tip_timestamp >= SHADOW_EPOCH {
+    if tip_timestamp >= SHADOW_EPOCH {
         return Err(format!(
             "chain snapshot {} tip_timestamp {} is not before the Shadow epoch {}",
             preset_dir.display(),
-            manifest.tip_timestamp,
+            tip_timestamp,
             SHADOW_EPOCH
         ));
     }
-    let gap = SHADOW_EPOCH - manifest.tip_timestamp;
+    let gap = SHADOW_EPOCH - tip_timestamp;
     if gap > MAX_TIP_GAP_SECONDS {
         return Err(format!(
             "chain snapshot {} tip is {}s before the Shadow epoch, exceeds the {}s max gap",
@@ -215,7 +291,7 @@ pub fn preflight_check(
         ));
     }
 
-    Ok(manifest)
+    Ok(())
 }
 
 /// Ensure the preset's LMDB template is cached locally, invoking
@@ -548,5 +624,36 @@ mod tests {
             assert!(!dest.join("manifest.json").exists());
             assert_eq!(bytes, b"fake lmdb data".len() as u64);
         }
+    }
+
+    fn write_funded(dir: &Path, tip_timestamp: i64) {
+        fs::create_dir_all(dir.join("chain/fake/lmdb")).unwrap();
+        fs::write(dir.join("chain/fake/lmdb/data.mdb"), "x").unwrap();
+        let m = serde_json::json!({"kind": "funded", "height": 220, "tip_timestamp": tip_timestamp});
+        fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+    }
+
+    #[test]
+    fn funded_snapshot_passes_and_is_checked_like_a_preload() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_funded(tmp.path(), SHADOW_EPOCH - 600);
+        assert_eq!(preflight_funded(tmp.path(), None).unwrap().height, 220);
+        assert!(preflight_funded(tmp.path(), Some("16:1")).unwrap_err().contains("hf_schedule"));
+        write_funded(tmp.path(), SHADOW_EPOCH);
+        assert!(preflight_funded(tmp.path(), None).unwrap_err().contains("not before"));
+        write_funded(tmp.path(), SHADOW_EPOCH - 600);
+        fs::remove_file(tmp.path().join("chain/fake/lmdb/data.mdb")).unwrap();
+        assert!(preflight_funded(tmp.path(), None).unwrap_err().contains("data.mdb"));
+    }
+
+    #[test]
+    fn each_kind_is_refused_in_the_other_mining_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_funded(&tmp.path().join("funded"), SHADOW_EPOCH - 600);
+        write_manifest(&tmp.path().join("preload"), &[]);
+        let err = preflight_check(&tmp.path().join("funded"), "v0.18.5.1", None).unwrap_err();
+        assert!(err.contains("funded snapshot"), "{err}");
+        let err = preflight_funded(&tmp.path().join("preload"), None).unwrap_err();
+        assert!(err.contains("native mining"), "{err}");
     }
 }

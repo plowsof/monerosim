@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""chain_snapshot.py - generate, cache and verify native-mining chain snapshots.
+"""chain_snapshot.py - generate, cache and verify chain snapshots.
 
 See docs/CHAIN_SNAPSHOT.md and
 docs/superpowers/specs/2026-09-23-difficulty-preload-design.md Sec 5 "A: chain
 snapshot" for the design this implements.
 
-Three subcommands:
+Four subcommands:
 
   export         Drive an offline monerod-sim over a generator run's data dir
                  and dump every block from height 1..tip into a git-trackable
@@ -15,6 +15,9 @@ Three subcommands:
                  machine, cached under ~/.monerosim/chain_snapshots/<key>/, by
                  replaying its blocks through a fresh offline monerod-sim's
                  submit_block RPC (real PoW re-verification).
+
+  fund           Mine a short chain straight to one wallet per agent, so that a
+                 generateblocks run can send transactions from the start.
 
   verify         Check a preset's manifest against schema + monero.pin +
                  the "tip lands just before the Shadow epoch" timestamp rule.
@@ -28,6 +31,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 import shutil
 import socket
 import statistics
@@ -37,13 +41,24 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import requests
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from scripts.scenario_parser import parse_range_pattern  # noqa: E402
+
 DEFAULT_CACHE_ROOT = Path.home() / ".monerosim" / "chain_snapshots"
 DEFAULT_BINARY = Path.home() / ".monerosim" / "bin" / "monerod-sim"
+STOCK_BINARY = Path.home() / ".monerosim" / "bin" / "monerod"
+WALLET_BINARY = Path.home() / ".monerosim" / "bin" / "monero-wallet-rpc"
+# `fund` mines from this moment (UTC), so the tip lands before the epoch.
+FUND_CLOCK = "1999-12-31 23:30:00"
+FUND_BATCH = 10  # blocks per turn
+# Blocks mined after the last payout: coinbases unlock after 60.
+FUND_UNLOCK_BLOCKS = 100
 NETWORK_ID = "regtest-fakechain"
 # Shadow's simulated clock starts at 2000-01-01 00:00 UTC.
 SHADOW_EPOCH = 946684800
@@ -92,21 +107,22 @@ def _rpc_call(port: int, method: str, params: Any = None, timeout: int = RPC_TIM
     return body["result"]
 
 
-def _wait_for_rpc(port: int, proc: subprocess.Popen, timeout: int = RPC_READY_TIMEOUT_S) -> None:
+def _wait_for_rpc(port: int, proc: subprocess.Popen, timeout: int = RPC_READY_TIMEOUT_S,
+                  method: str = "get_info", name: str = "monerod-sim") -> None:
     deadline = time.monotonic() + timeout
     last_err: Optional[Exception] = None
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise ChainSnapshotError(
-                f"monerod-sim exited early (code {proc.returncode}) while waiting for RPC"
+                f"{name} exited early (code {proc.returncode}) while waiting for RPC"
             )
         try:
-            _rpc_call(port, "get_info", timeout=5)
+            _rpc_call(port, method, timeout=5)
             return
         except (requests.RequestException, ChainSnapshotError) as e:
             last_err = e
             time.sleep(0.5)
-    raise ChainSnapshotError(f"monerod-sim RPC never became ready on port {port}: {last_err}")
+    raise ChainSnapshotError(f"{name} RPC never became ready on port {port}: {last_err}")
 
 
 def _start_daemon(
@@ -116,9 +132,12 @@ def _start_daemon(
     p2p_port: int,
     log_path: Path,
     extra_args: Optional[list] = None,
+    prefix: Optional[list] = None,
+    env: Optional[dict] = None,
 ) -> subprocess.Popen:
     data_dir.mkdir(parents=True, exist_ok=True)
     args = [
+        *(prefix or []),
         str(binary),
         "--regtest",
         "--keep-fakechain",
@@ -134,7 +153,7 @@ def _start_daemon(
     if extra_args:
         args.extend(extra_args)
     with open(log_path, "ab") as logf:
-        proc = subprocess.Popen(args, stdout=logf, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(args, stdout=logf, stderr=subprocess.STDOUT, env=env)
     return proc
 
 
@@ -147,6 +166,15 @@ def _stop_daemon(proc: subprocess.Popen) -> None:
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait(timeout=10)
+
+
+def _stop_by_rpc(proc: subprocess.Popen, ask: Callable[[], Any]) -> None:
+    if proc.poll() is None:
+        try:
+            ask()
+            proc.wait(timeout=DAEMON_STOP_TIMEOUT_S)
+        except (requests.RequestException, ChainSnapshotError, subprocess.TimeoutExpired):
+            _stop_daemon(proc)
 
 
 def _copy_sparse(src: Path, dst: Path) -> None:
@@ -546,6 +574,125 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------
+# fund
+# --------------------------------------------------------------------------
+
+def expand_agents(spec: str) -> list:
+    """"user-{001..003},alice" -> ["user-001", "user-002", "user-003", "alice"]"""
+    names: list = []
+    for part in filter(None, (p.strip() for p in spec.split(","))):
+        parsed = parse_range_pattern(part)
+        if parsed is None:
+            names.append(part)
+        else:
+            prefix, fmt, first, last = parsed
+            names += [prefix + fmt.format(i) for i in range(first, last + 1)]
+    if not names or len(set(names)) != len(names):
+        raise ChainSnapshotError(f"--agents {spec!r} names no agents, or one twice")
+    return names
+
+
+def coins_per_agent(txs: int, agents: int) -> int:
+    """Two coins per tx: a tx can spend two, and its change is locked until
+    more blocks are mined. Rounded up to whole batches."""
+    each = 2 * -(-txs // agents)
+    return -(-each // FUND_BATCH) * FUND_BATCH
+
+
+def cmd_fund(args: argparse.Namespace) -> int:
+    agents = expand_agents(args.agents)
+    if args.txs < 1:
+        raise ChainSnapshotError("--txs must be at least 1")
+    each = coins_per_agent(args.txs, len(agents))
+    out = Path(args.out).resolve()
+    if out.exists():
+        raise ChainSnapshotError(f"{out} already exists")
+    if shutil.which("faketime") is None:
+        raise ChainSnapshotError("the faketime program is missing (apt install faketime)")
+    print(f"{each} coins for each of {len(agents)} agents, "
+          f"{each * len(agents) + FUND_UNLOCK_BLOCKS} blocks", flush=True)
+
+    with tempfile.TemporaryDirectory(prefix="monerosim-fund-") as tmp:
+        work = Path(tmp)
+        (work / "wallets").mkdir()
+        rpc_port, wallet_port = _free_port(), _free_port()
+        # Both programs get the old date: a wallet skips blocks from before it was
+        # created. A fake monotonic clock would make monero-wallet-rpc hang.
+        clock = ["faketime", FUND_CLOCK]
+        env = {**os.environ, "TZ": "UTC", "FAKETIME_DONT_FAKE_MONOTONIC": "1",
+               "DONT_FAKE_MONOTONIC": "1"}
+        node = _start_daemon(Path(args.binary), work / "node", rpc_port, _free_port(),
+                             work / "monerod.log", ["--fixed-difficulty", "1", "--no-zmq"],
+                             prefix=clock, env=env)
+        wallet = None
+        try:
+            _wait_for_rpc(rpc_port, node, name="monerod")
+            with open(work / "wallet.log", "ab") as log:
+                wallet = subprocess.Popen(
+                    [*clock, str(args.wallet_binary), "--daemon-address", f"127.0.0.1:{rpc_port}",
+                     "--trusted-daemon", "--allow-mismatched-daemon-version", "--disable-rpc-login",
+                     "--rpc-bind-port", str(wallet_port), "--wallet-dir", str(work / "wallets")],
+                    stdout=log, stderr=subprocess.STDOUT, env=env)
+            _wait_for_rpc(wallet_port, wallet, method="get_version", name="monero-wallet-rpc")
+
+            def wallet_call(method: str, **params: Any) -> Any:
+                return _rpc_call(wallet_port, method, params, timeout=300)
+
+            address = {}
+            for a in agents:
+                wallet_call("create_wallet", filename=f"{a}_wallet", language="English")
+                address[a] = wallet_call("get_address")["address"]
+                wallet_call("close_wallet")
+            # Agents take turns, so each one's coins are spread over the chain.
+            turns = agents * (each // FUND_BATCH)
+            turns += [agents[0]] * (FUND_UNLOCK_BLOCKS // FUND_BATCH)
+            for a in turns:
+                _rpc_call(rpc_port, "generateblocks", {
+                    "amount_of_blocks": FUND_BATCH, "wallet_address": address[a],
+                    "starting_nonce": 0}, timeout=300)
+            for a in agents:
+                wallet_call("open_wallet", filename=f"{a}_wallet")
+                wallet_call("refresh")
+                if wallet_call("get_balance")["unlocked_balance"] == 0:
+                    raise ChainSnapshotError(f"{a} has no coins to spend")
+                wallet_call("close_wallet")
+            tip = _rpc_call(rpc_port, "get_last_block_header")["block_header"]
+            gap = SHADOW_EPOCH - tip["timestamp"]
+            if not 0 < gap <= MAX_TIP_GAP_SECONDS:
+                raise ChainSnapshotError(f"the tip is {gap}s before the Shadow epoch, must be "
+                                         f"1..{MAX_TIP_GAP_SECONDS} (too many blocks?)")
+        finally:
+            # faketime does not pass signals on: ask the programs themselves to stop.
+            if wallet is not None:
+                _stop_by_rpc(wallet, lambda: _rpc_call(wallet_port, "stop_wallet"))
+            _stop_by_rpc(node, lambda: requests.get(
+                f"http://127.0.0.1:{rpc_port}/stop_daemon", timeout=RPC_TIMEOUT_S))
+
+        lmdb = out / "chain" / "fake" / "lmdb"
+        lmdb.mkdir(parents=True)
+        shutil.copy(work / "node" / "fake" / "lmdb" / "data.mdb", lmdb)
+        for a in agents:
+            dest = out / "wallets" / a
+            dest.mkdir(parents=True)
+            for suffix in ("", ".keys"):
+                shutil.copy(work / "wallets" / f"{a}_wallet{suffix}", dest)
+    manifest = {
+        "kind": "funded",
+        "height": tip["height"],
+        "hf_schedule": None,
+        "network_id": NETWORK_ID,
+        "tip_timestamp": tip["timestamp"],
+        "tip_hash": tip["hash"],
+        "agents": len(agents),
+        "coins_per_agent": each,
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"Wrote {out}: height {tip['height']}, {len(agents)} funded wallets")
+    return 0
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -573,6 +720,14 @@ def build_parser() -> argparse.ArgumentParser:
              "(the real recipe never sets this)",
     )
     p_build.set_defaults(func=cmd_build_template)
+
+    p_fund = sub.add_parser("fund", help="make a chain with one funded wallet per agent (generateblocks mode)")
+    p_fund.add_argument("--out", required=True, help="output directory, must not exist")
+    p_fund.add_argument("--agents", required=True, help="agents that send, e.g. 'user-{001..050}' or 'alice,bob'")
+    p_fund.add_argument("--txs", type=int, required=True, help="txs all agents together send in the run")
+    p_fund.add_argument("--binary", default=str(STOCK_BINARY), help="monerod binary to drive")
+    p_fund.add_argument("--wallet-binary", default=str(WALLET_BINARY), help="monero-wallet-rpc binary to drive")
+    p_fund.set_defaults(func=cmd_fund)
 
     p_verify = sub.add_parser("verify", help="check a preset's manifest")
     p_verify.add_argument("--preset", required=True, help="preset directory (e.g. chain_snapshots/h50/)")

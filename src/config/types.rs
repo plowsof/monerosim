@@ -725,7 +725,8 @@ pub struct MiningConfig {
     /// with literal hashrates light mode is too slow (spec §7).
     #[serde(default = "default_rx_full_dataset")]
     pub rx_full_dataset: bool,
-    /// Difficulty-preload chain snapshot (native mode only). `off`
+    /// Chain snapshot every daemon starts from: a difficulty preload (native
+    /// mode) or a funded snapshot (generateblocks mode). `off`
     /// (default) = no preload, unconditionally — the cold-start warm-up
     /// every config had before presets existed. It is the default since
     /// 2026-09-26: `auto` was, and the moment a preset matching a common

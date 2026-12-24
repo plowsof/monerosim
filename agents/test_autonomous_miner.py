@@ -246,3 +246,13 @@ def test_generateblocks_mode_unchanged_by_default(shared_dir):
     agent = AutonomousMinerAgent(agent_id="miner-002", shared_dir=shared_dir,
                                  attributes=[["hashrate", "20"], ["is_miner", "true"]])
     assert agent.native_mode is False
+
+
+def test_pace_correction_starts_after_a_funded_snapshot(shared_dir):
+    """Snapshot blocks are seconds apart and must not enter a window."""
+    fresh = AutonomousMinerAgent(
+        agent_id="miner-010", shared_dir=shared_dir, attributes=[["hashrate", "20"]])
+    funded = AutonomousMinerAgent(
+        agent_id="miner-011", shared_dir=shared_dir,
+        attributes=[["hashrate", "20"], ["snapshot_height", "3100"]])
+    assert funded.daa_start == fresh.daa_start + 3100

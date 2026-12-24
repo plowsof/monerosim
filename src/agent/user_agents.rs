@@ -410,6 +410,11 @@ const HF_SCHEDULE_KNOB: &str = "fakechain-hard-forks";
 
 /// True if any raw daemon arg sets --fakechain-hard-forks (legacy
 /// `daemon_args` or per-phase `daemon_N_args`).
+fn args_mention_fixed_difficulty(args: Option<&Vec<String>>) -> bool {
+    args.map(|v| v.iter().any(|a| a.contains("--fixed-difficulty")))
+        .unwrap_or(false)
+}
+
 fn args_mention_hf_knob(args: Option<&Vec<String>>) -> bool {
     args.map(|v| v.iter().any(|a| a.contains("--fakechain-hard-forks")))
         .unwrap_or(false)
@@ -815,6 +820,51 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
         }
     }
 
+    // Funded snapshot (generateblocks mode): the chain goes to every daemon
+    // here, the wallets are copied by the orchestrator when it creates the
+    // wallet dirs.
+    let mut funded_snapshot = false;
+    if !native_mining && mining.chain_snapshot != "off" {
+        use crate::utils::chain_snapshot::{
+            copy_template_into, preflight_funded, resolve_chain_snapshot, ChainSnapshotSelection,
+        };
+        let selection =
+            resolve_chain_snapshot(&mining.chain_snapshot, Path::new(current_dir), 0.0, false)
+                .map_err(|e| color_eyre::eyre::eyre!(e))?;
+        if let ChainSnapshotSelection::Preset(dir) = selection {
+            if !node_impl_assignment.is_empty() {
+                return Err(color_eyre::eyre::eyre!(
+                    "general.mining.chain_snapshot is a funded snapshot but \
+                     general.node_implementations assigns non-monerod nodes, which have no \
+                     fixed difficulty. Remove one of the two."
+                ));
+            }
+            let hf_schedule = daemon_defaults
+                .and_then(|d| d.get(HF_SCHEDULE_KNOB))
+                .and_then(|v| match v {
+                    OptionValue::String(s) => Some(s.as_str()),
+                    _ => None,
+                });
+            let manifest =
+                preflight_funded(&dir, hf_schedule).map_err(|e| color_eyre::eyre::eyre!(e))?;
+            let mut nodes_seeded = 0usize;
+            for (id, _) in user_agents.iter().filter(|(_, c)| c.has_local_daemon()) {
+                let dest = Path::new(daemon_data_dir).join(format!("monero-{}", id));
+                copy_template_into(&dir.join("chain"), &dest)
+                    .map_err(|e| color_eyre::eyre::eyre!(e))?;
+                nodes_seeded += 1;
+            }
+            snapshot_height = manifest.height;
+            funded_snapshot = true;
+            log::info!(
+                "Funded chain snapshot: {} height={} nodes_seeded={}",
+                dir.display(),
+                manifest.height,
+                nodes_seeded
+            );
+        }
+    }
+
     // Tail emission: one switch height for the whole run, injected into every
     // daemon (a node with a different value rejects the first tail block and
     // splits off). See docs/TAIL_EMISSION.md.
@@ -1067,6 +1117,18 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
         if let Some(h) = tail_height {
             merged_daemon_options
                 .insert(SIM_TAIL_EMISSION_KNOB.to_string(), OptionValue::Number(h as i64));
+        }
+        // The funded chain was mined in minutes, so the difficulty algorithm
+        // would ask for thousands of hashes per block.
+        let fixed_difficulty_in_args =
+            args_mention_fixed_difficulty(user_agent_config.daemon_args.as_ref())
+                || user_agent_config.daemon_phases.as_ref().is_some_and(|phases| {
+                    phases.values().any(|p| args_mention_fixed_difficulty(p.args.as_ref()))
+                });
+        if funded_snapshot && !fixed_difficulty_in_args {
+            merged_daemon_options
+                .entry("fixed-difficulty".to_string())
+                .or_insert(OptionValue::Number(1));
         }
         if native_mining && is_miner && has_daemon_phases {
             return Err(color_eyre::eyre::eyre!(
@@ -1837,6 +1899,10 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
                 if user_agent_config.can_receive_distributions() {
                     merged_attributes
                         .insert("can_receive_distributions".to_string(), "true".to_string());
+                }
+                if funded_snapshot {
+                    merged_attributes
+                        .insert("snapshot_height".to_string(), snapshot_height.to_string());
                 }
                 if native_mining {
                     merged_attributes.insert("mining_mode".to_string(), "native".to_string());
