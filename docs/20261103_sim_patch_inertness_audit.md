@@ -58,6 +58,7 @@ the default is that literal.
 | txrelay-log (antiproxy) | `--sim-log-txrelay` | `""` | |
 | subnet-dedup (antiproxy) | `--sim-subnet-dedup` | `"24"` | mask equals the stock constant |
 | fixed-randomx-seed (antiproxy) | `--sim-fixed-randomx-seed` | false | |
+| fake-pow | `--sim-fake-pow` | false | added 2026-12, a static-int test per `rx_set_main_seedhash` and `rx_slow_hash` |
 | uniform-whitelist-pick (antiproxy) | `--sim-uniform-whitelist-pick` | false | |
 | whitelist-candidates (antiproxy) | `--sim-whitelist-candidates` | 20 | stock literal 20 |
 | random-whitelist-candidates (antiproxy) | `--sim-random-whitelist-candidates` | false | |

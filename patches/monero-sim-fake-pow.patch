@@ -1,0 +1,84 @@
+diff --git a/src/crypto/hash-ops.h b/src/crypto/hash-ops.h
+index c992d1a9d..7577ed301 100644
+--- a/src/crypto/hash-ops.h
++++ b/src/crypto/hash-ops.h
+@@ -102,6 +102,10 @@ void rx_seedheights(const uint64_t height, uint64_t *seed_height, uint64_t *next
+    network must use the same setting. 0 (default) = stock epochs. */
+ void rx_set_fixed_seed(int fixed);
+ 
++/* Simulation only (--sim-fake-pow): nonzero replaces RandomX with cn_fast_hash, so its 256 MB cache is
++   never built. Consensus-relevant: every node of a network must use the same setting. 0 (default) = RandomX. */
++void rx_set_fake_pow(int fake);
++
+ void rx_set_main_seedhash(const char *seedhash, size_t max_dataset_init_threads);
+ void rx_slow_hash(const char *seedhash, const void *data, size_t length, char *result_hash);
+ 
+diff --git a/src/crypto/rx-slow-hash.c b/src/crypto/rx-slow-hash.c
+index d156ba601..ca6c5f67d 100644
+--- a/src/crypto/rx-slow-hash.c
++++ b/src/crypto/rx-slow-hash.c
+@@ -394,7 +394,14 @@ static CTHR_THREAD_RTYPE rx_set_main_seedhash_thread(void *arg) {
+   CTHR_THREAD_RETURN;
+ }
+ 
++/* SIMULATION ONLY (monerosim patches/monero-sim-fake-pow.patch). Every daemon builds a 256 MB RandomX cache
++   as it starts, even when no test result depends on proof of work. */
++static int g_sim_fake_pow = 0;
++void rx_set_fake_pow(int fake) { g_sim_fake_pow = fake; }
++
+ void rx_set_main_seedhash(const char *seedhash, size_t max_dataset_init_threads) {
++  if (g_sim_fake_pow)
++    return;
+   // Early out if seedhash didn't change
+   if (is_main(seedhash)) {
+     return;
+@@ -415,6 +422,10 @@ void rx_set_main_seedhash(const char *seedhash, size_t max_dataset_init_threads)
+ }
+ 
+ void rx_slow_hash(const char *seedhash, const void *data, size_t length, char *result_hash) {
++  if (g_sim_fake_pow) {
++    cn_fast_hash(data, length, result_hash);
++    return;
++  }
+   const randomx_flags flags = enabled_flags() & ~disabled_flags();
+   int success = 0;
+ 
+diff --git a/src/cryptonote_core/cryptonote_core.cpp b/src/cryptonote_core/cryptonote_core.cpp
+index 5f7a80a33..cfd33ff19 100644
+--- a/src/cryptonote_core/cryptonote_core.cpp
++++ b/src/cryptonote_core/cryptonote_core.cpp
+@@ -237,6 +237,13 @@ namespace cryptonote
+   , "Simulation only: keep the RandomX seed at the genesis hash for every height (no epoch change at block 2113). Every node must use the same setting. Off by default."
+   , false
+   };
++  // SIMULATION ONLY (monerosim patches/monero-sim-fake-pow.patch): a cheap hash instead of RandomX
++  // (see rx_set_fake_pow in crypto/rx-slow-hash.c). CONSENSUS-RELEVANT: every node of a network must set it.
++  static const command_line::arg_descriptor<bool> arg_sim_fake_pow = {
++    "sim-fake-pow"
++  , "Simulation only: hash blocks with cn_fast_hash instead of RandomX, which saves each daemon the 256 MB cache. Needs --regtest. Every node must use the same setting. Off by default."
++  , false
++  };
+   static const command_line::arg_descriptor<bool> arg_sim_publish_or_perish = {
+     "sim-publish-or-perish"
+   , "Simulation only: enable the Publish-or-Perish weighted fork-resolving policy (late blocks lose chain weight). Off by default."
+@@ -480,6 +487,7 @@ namespace cryptonote
+   command_line::add_arg(desc, arg_sim_publish_or_perish);
+   command_line::add_arg(desc, arg_sim_tail_emission_height);
+   command_line::add_arg(desc, arg_sim_fixed_randomx_seed);
++  command_line::add_arg(desc, arg_sim_fake_pow);
+   command_line::add_arg(desc, arg_sim_pop_k);
+   command_line::add_arg(desc, arg_sim_pop_delay_s);
+   command_line::add_arg(desc, arg_sim_pop_det_tie);
+@@ -650,6 +658,12 @@ namespace cryptonote
+       crypto::rx_set_fixed_seed(1);
+       MGINFO("SIM: RandomX seed fixed at the genesis hash (no epoch change)");
+     }
++    if (command_line::get_arg(vm, arg_sim_fake_pow))
++    {
++      CHECK_AND_ASSERT_MES(command_line::get_arg(vm, arg_regtest_on), false, "--sim-fake-pow needs --regtest");
++      crypto::rx_set_fake_pow(1);
++      MGINFO("SIM: no RandomX, blocks are hashed with cn_fast_hash");
++    }
+     start_time = std::time(nullptr);
+ 
+     const bool regtest = command_line::get_arg(vm, arg_regtest_on);
