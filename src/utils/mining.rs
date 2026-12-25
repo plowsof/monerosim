@@ -8,6 +8,9 @@ use std::collections::HashMap;
 pub const SIM_HASH_INTERVAL_KNOB: &str = "sim-hash-interval-ms";
 /// monerod option added by the same patch: allocate the full RandomX dataset.
 pub const SIM_RX_FULL_DATASET_KNOB: &str = "sim-rx-full-dataset";
+/// monerod option added by patches/monero-sim-fake-pow.patch: hash blocks with
+/// cn_fast_hash, so no daemon builds the 256 MB RandomX cache.
+pub const SIM_FAKE_POW_KNOB: &str = "sim-fake-pow";
 /// Monero's block-time target (seconds); D_eq = TARGET * total hashrate.
 const DIFFICULTY_TARGET_SECS: u64 = 120;
 
@@ -62,6 +65,31 @@ pub fn args_mention_sim_knob(args: Option<&Vec<String>>) -> bool {
         })
     })
     .unwrap_or(false)
+}
+
+/// True if any raw daemon arg sets --sim-fake-pow.
+pub fn args_mention_fake_pow(args: Option<&Vec<String>>) -> bool {
+    args.map(|v| v.iter().any(|a| a.contains(&format!("--{}", SIM_FAKE_POW_KNOB))))
+        .unwrap_or(false)
+}
+
+/// Capability probe: does `binary --help` list --sim-fake-pow? Cached per
+/// path. MONEROSIM_SKIP_SIM_BINARY_CHECK=1 forces `true`.
+pub fn binary_supports_fake_pow(path: &str, cache: &mut HashMap<String, bool>) -> bool {
+    if std::env::var("MONEROSIM_SKIP_SIM_BINARY_CHECK").map(|v| v == "1").unwrap_or(false) {
+        return true;
+    }
+    *cache.entry(path.to_string()).or_insert_with(|| {
+        std::process::Command::new(path)
+            .arg("--help")
+            .output()
+            .map(|o| {
+                let mut text = o.stdout;
+                text.extend_from_slice(&o.stderr);
+                String::from_utf8_lossy(&text).contains(SIM_FAKE_POW_KNOB)
+            })
+            .unwrap_or(false)
+    })
 }
 
 /// Capability probe: does `binary --help` list --sim-hash-interval-ms? A

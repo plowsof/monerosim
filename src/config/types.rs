@@ -725,6 +725,12 @@ pub struct MiningConfig {
     /// with literal hashrates light mode is too slow (spec §7).
     #[serde(default = "default_rx_full_dataset")]
     pub rx_full_dataset: bool,
+    /// generateblocks mode only: every daemon runs `monerod-sim` with
+    /// `--sim-fake-pow` and hashes blocks with cn_fast_hash instead of
+    /// RandomX, so none builds the 256 MB RandomX cache. For runs whose
+    /// results do not depend on proof of work. Default false.
+    #[serde(default)]
+    pub fake_pow: bool,
     /// Difficulty-preload chain snapshot (native mode only). `off`
     /// (default) = no preload, unconditionally — the cold-start warm-up
     /// every config had before presets existed. It is the default since
@@ -782,6 +788,7 @@ impl Default for MiningConfig {
         Self {
             mode: MiningMode::default(),
             rx_full_dataset: default_rx_full_dataset(),
+            fake_pow: false,
             chain_snapshot: default_chain_snapshot(),
         }
     }

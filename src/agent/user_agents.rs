@@ -815,6 +815,23 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
         }
     }
 
+    // Fake proof of work: injected into every daemon, because a node without it
+    // rejects the others' blocks.
+    use crate::utils::mining::{args_mention_fake_pow, binary_supports_fake_pow, SIM_FAKE_POW_KNOB};
+    let fake_pow = mining.fake_pow;
+    let mut fake_pow_capability_cache: HashMap<String, bool> = HashMap::new();
+    if fake_pow && native_mining {
+        return Err(color_eyre::eyre::eyre!(
+            "general.mining.fake_pow needs mode: generateblocks: native mining runs real RandomX."
+        ));
+    }
+    if fake_pow && !node_impl_assignment.is_empty() {
+        return Err(color_eyre::eyre::eyre!(
+            "general.mining.fake_pow is set but general.node_implementations assigns non-monerod \
+             nodes, which would reject the blocks. Remove one of the two."
+        ));
+    }
+
     // Tail emission: one switch height for the whole run, injected into every
     // daemon (a node with a different value rejects the first tail block and
     // splits off). See docs/TAIL_EMISSION.md.
@@ -1063,6 +1080,20 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
                  on every node; set general.emission instead.",
                 agent_id, SIM_TAIL_EMISSION_KNOB
             ));
+        }
+        let fake_pow_in_raw_args = args_mention_fake_pow(user_agent_config.daemon_args.as_ref())
+            || user_agent_config.daemon_phases.as_ref().is_some_and(|phases| {
+                phases.values().any(|p| args_mention_fake_pow(p.args.as_ref()))
+            });
+        if merged_daemon_options.contains_key(SIM_FAKE_POW_KNOB) || fake_pow_in_raw_args {
+            return Err(color_eyre::eyre::eyre!(
+                "Agent '{}': {} is set directly in daemon options/args. It must be the same on \
+                 every node; set general.mining.fake_pow instead.",
+                agent_id, SIM_FAKE_POW_KNOB
+            ));
+        }
+        if fake_pow {
+            merged_daemon_options.insert(SIM_FAKE_POW_KNOB.to_string(), OptionValue::Bool(true));
         }
         if let Some(h) = tail_height {
             merged_daemon_options
@@ -1402,6 +1433,15 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
                         daemon_binary_path
                     ));
                 }
+                if fake_pow
+                    && !binary_supports_fake_pow(&daemon_binary_path, &mut fake_pow_capability_cache)
+                {
+                    return Err(color_eyre::eyre::eyre!(
+                        "Agent '{}' phase {}: general.mining.fake_pow is set but '{}' does not \
+                         support --{}. Every phase must run monerod-sim (./setup.sh --sim-binary).",
+                        agent_id, phase_num, daemon_binary_path, SIM_FAKE_POW_KNOB
+                    ));
+                }
                 if tail_height.is_some()
                     && !binary_supports_tail_emission(&daemon_binary_path, &mut tail_capability_cache)
                 {
@@ -1478,15 +1518,23 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
                 )?
             } else {
                 let is_native_miner = native_mining && is_miner;
+                let needs_sim = is_native_miner || tail_height.is_some() || fake_pow;
+                let why = if is_native_miner {
+                    "native mining"
+                } else if tail_height.is_some() {
+                    "tail emission"
+                } else {
+                    "fake proof of work"
+                };
                 match &user_agent_config.daemon {
                     // Native miners on an unnamed/stock daemon run the patched build.
                     Some(DaemonConfig::Local(path))
-                        if (is_native_miner || tail_height.is_some()) && (path == "monerod") =>
+                        if needs_sim && (path == "monerod") =>
                     {
                         log::debug!(
                             "Agent '{}': {} -> daemon monerod-sim (was '{}')",
                             agent_id,
-                            if is_native_miner { "native mining" } else { "tail emission" },
+                            why,
                             path
                         );
                         resolve_binary_path_for_shadow("monerod-sim").map_err(|e| {
@@ -1507,11 +1555,11 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
                             )
                         })?
                     }
-                    _ if is_native_miner || tail_height.is_some() => {
+                    _ if needs_sim => {
                         log::debug!(
                             "Agent '{}': {} -> daemon monerod-sim (was unset)",
                             agent_id,
-                            if is_native_miner { "native mining" } else { "tail emission" }
+                            why
                         );
                         resolve_binary_path_for_shadow("monerod-sim").map_err(|e| {
                             color_eyre::eyre::eyre!(
@@ -1538,6 +1586,17 @@ pub fn process_user_agents(ctx: UserAgentProcessContext<'_>) -> color_eyre::eyre
                      with ./setup.sh --hardfork and set daemon: monerod-hf for this agent.",
                     agent_id,
                     daemon_binary_path
+                ));
+            }
+
+            if fake_pow
+                && !binary_supports_fake_pow(&daemon_binary_path, &mut fake_pow_capability_cache)
+            {
+                return Err(color_eyre::eyre::eyre!(
+                    "Agent '{}': general.mining.fake_pow is set but '{}' does not support --{}. \
+                     Build monerod-sim with ./setup.sh --sim-binary (daemons default to it with \
+                     fake_pow; an explicit daemon: must point at it).",
+                    agent_id, daemon_binary_path, SIM_FAKE_POW_KNOB
                 ));
             }
 
