@@ -16,7 +16,7 @@ pub fn load_config(config_path: &Path) -> Result<Config> {
 
     // Parse the YAML content. Unknown keys are errors; a few dead keys that
     // older configs carry are accepted and reported by `config_warnings`.
-    let config: Config = serde_yaml::from_str(&text)
+    let mut config: Config = serde_yaml::from_str(&text)
         .wrap_err_with(|| format!("Failed to parse YAML config: {}", config_path.display()))?;
 
     // Log that we're using agent mode
@@ -44,6 +44,9 @@ pub fn load_config(config_path: &Path) -> Result<Config> {
         &config.general.mining.chain_snapshot,
     )
     .map_err(|e| eyre!("Mining configuration error: {}", e))?;
+
+    crate::utils::relay_start::apply(&mut config)
+        .map_err(|e| eyre!("Invalid configuration in {}: {}", config_path.display(), e))?;
 
     info!("Configuration validated successfully");
 

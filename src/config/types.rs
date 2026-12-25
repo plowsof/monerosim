@@ -563,6 +563,18 @@ pub struct GeneralConfig {
     #[serde(default)]
     pub emission: EmissionConfig,
 
+    /// Start relays (daemon, no wallet, no script) this many at a time instead
+    /// of one by one, so Shadow can run their start-ups in parallel. Each group
+    /// starts when its first relay would have. Default 1 = no groups.
+    #[serde(default = "default_relay_start_group")]
+    pub relay_start_group: usize,
+
+    /// `false` starts relays with `--rpc-ssl=disabled`, which saves each one an
+    /// RSA key. Nodes with a wallet keep it: without it their wallets stall
+    /// (docs/20261009_rpc_ssl_off_wallet_stall.md). Default true.
+    #[serde(default = "default_relay_rpc_ssl")]
+    pub relay_rpc_ssl: bool,
+
     /// Whether the config sets `fresh_blockchain`, a key that never did
     /// anything. Accepted so older configs load; `config_warnings` reports it.
     #[serde(
@@ -591,6 +603,14 @@ fn key_is_set<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool,
 /// Default reachable fraction: 1.0 = all nodes reachable (perfect network).
 fn default_reachable_fraction() -> f64 {
     1.0
+}
+
+fn default_relay_start_group() -> usize {
+    1
+}
+
+fn default_relay_rpc_ssl() -> bool {
+    true
 }
 
 /// Default hidden fraction: 0.0 = no node runs --hide-my-port.
@@ -1041,6 +1061,8 @@ impl Default for GeneralConfig {
             experimental_cuprate_boot: false,
             mining: MiningConfig::default(),
             emission: EmissionConfig::default(),
+            relay_start_group: default_relay_start_group(),
+            relay_rpc_ssl: default_relay_rpc_ssl(),
             sets_fresh_blockchain: false,
             sets_log_level: false,
         }

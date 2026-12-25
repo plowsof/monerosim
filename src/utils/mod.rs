@@ -6,6 +6,7 @@ pub mod duration;
 pub mod emission;
 pub mod mining;
 pub mod options;
+pub mod relay_start;
 pub mod script;
 pub mod seed_extractor;
 pub(crate) mod seeded_hash;
